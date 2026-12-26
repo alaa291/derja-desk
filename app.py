@@ -1,42 +1,80 @@
+
+import json
+import os
 import sqlite3
+from pathlib import Path
+
 import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 
 load_dotenv()
 
-db = sqlite3.connect("tickets.db")
-db.execute("CREATE TABLE IF NOT EXISTS tickets (message TEXT, type TEXT)")
+TYPES = ["Maintenance", "Réclamation", "Commande", "À vérifier"]
+URGENCES = ["Haute", "Moyenne", "Basse"]
+LANGUES = {"Français": "français", "English": "anglais", "العربية": "arabe"}
+MODELES = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
 
-def classer_ia(message):
+db = sqlite3.connect(Path(__file__).with_name("tickets.db"))
+db.execute("CREATE TABLE IF NOT EXISTS tickets_v2 "
+           "(message TEXT, type TEXT, urgence TEXT, resume TEXT, reponse TEXT)")
+
+def analyser(message, langue):
+    consigne = f"""Analyse le message d'un client, écrit dans n'importe quelle langue ou en derja tunisienne.
+Réponds en JSON avec :
+"type": une valeur parmi {TYPES},
+"urgence": une valeur parmi {URGENCES},
+"resume": une phrase courte en {langue},
+"reponse": une réponse polie dans la même langue et la même écriture que le message, sans rien promettre.
+Message : {message}"""
     client = genai.Client()
-    r = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents="""Classe ce message écrit en derja tunisienne.
-Maintenance : un appareil ne marche pas (wa9ef, khayeb, tkasser).
-Réclamation : un client se plaint d'un service ou d'une commande.
-Commande : quelqu'un veut acheter (n7eb, ab3athli).
-À vérifier : message incompréhensible ou hors sujet.
-Réponds par le nom de la catégorie uniquement.
-Message : """ + message,
-    )
-    return r.text.strip()
+    for modele in MODELES:
+        try:
+            r = client.models.generate_content(
+                model=modele,
+                contents=consigne,
+                config={"response_mime_type": "application/json"},
+            )
+            return json.loads(r.text)
+        except Exception:
+            if modele == MODELES[-1]:
+                raise
 
-st.title("💬 Derja Desk (AI)")
+mdp = os.getenv("APP_PASSWORD")
+if mdp and st.text_input("Mot de passe", type="password") != mdp:
+    st.stop()
 
+st.title("💬 Derja Desk")
+langue = st.selectbox("Langue du résumé", list(LANGUES))
 message = st.text_area("Message", placeholder="ex: el frigo wa9ef")
 
-if st.button("Analyser"):
-    if message.strip():
-        try:
-            type_ = classer_ia(message)
-            st.success("Type : " + type_)
-            db.execute("INSERT INTO tickets VALUES (?, ?)", (message, type_))
-            db.commit()
-        except Exception as e:
-            st.error(f"Erreur : {e}")
-    else:
-        st.warning("Ekteb message 9bal.")
+if st.button("Analyser") and message.strip():
+    try:
+        st.session_state.res = {**analyser(message, LANGUES[langue]), "message": message}
+    except Exception as e:
+        st.session_state.pop("res", None)
+        st.error(f"Erreur : {e}")
 
-rows = db.execute("SELECT message, type FROM tickets").fetchall()
-st.table([{"message": m, "type": t} for m, t in rows])
+if "res" in st.session_state:
+    res = st.session_state.res
+    type_ = st.selectbox("Type", TYPES,
+                         index=TYPES.index(res["type"]) if res.get("type") in TYPES else 3)
+    urgence = st.selectbox("Urgence", URGENCES,
+                           index=URGENCES.index(res["urgence"]) if res.get("urgence") in URGENCES else 1)
+    st.write(res.get("resume", ""))
+    reponse = st.text_area("Réponse proposée", res.get("reponse", ""))
+    if st.button("Valider et enregistrer"):
+        db.execute("INSERT INTO tickets_v2 VALUES (?, ?, ?, ?, ?)",
+                   (res["message"], type_, urgence, res.get("resume", ""), reponse))
+        db.commit()
+        del st.session_state.res
+        st.rerun()
+
+rows = db.execute("SELECT type, urgence, message, resume, reponse FROM tickets_v2").fetchall()
+if rows:
+    st.subheader("Tickets")
+    for col, t in zip(st.columns(4), TYPES):
+        col.metric(t, sum(r[0] == t for r in rows))
+    rows.sort(key=lambda r: URGENCES.index(r[1]))
+    st.dataframe([dict(zip(["type", "urgence", "message", "résumé", "réponse"], r)) for r in rows])
+    
