@@ -19,13 +19,25 @@ db = sqlite3.connect(Path(__file__).with_name("tickets.db"))
 db.execute("CREATE TABLE IF NOT EXISTS tickets_v2 "
            "(message TEXT, type TEXT, urgence TEXT, resume TEXT, reponse TEXT)")
 
+
 def analyser(message, langue):
     consigne = f"""Analyse le message d'un client, écrit dans n'importe quelle langue ou en derja tunisienne.
 Réponds en JSON avec :
 "type": une valeur parmi {TYPES},
 "urgence": une valeur parmi {URGENCES},
 "resume": une phrase courte en {langue},
-"reponse": une réponse polie dans la même langue et la même écriture que le message, sans rien promettre.
+"reponse": la réponse au client.
+
+Règles pour "reponse" :
+- Même langue et même écriture que le message (derja latine, derja arabe, français, anglais).
+- En derja : parler tunisien naturel et simple, pas d'arabe littéraire ni de dialecte d'un autre pays.
+- 2 ou 3 phrases courtes : saluer, montrer qu'on a compris le problème précis, demander l'information qui manque.
+- Ne rien promettre (ni délai, ni remboursement) et ne rien inventer.
+
+Exemple en derja latine :
+Message : el commande mte3i ma wsletch
+Réponse : Aslema, sam7ouna 3al ta3til. Tnajem tab3athelna numéro mta3 el commande bech nthabtou fiha?
+
 Message : {message}"""
     client = genai.Client()
     for modele in MODELES:
@@ -39,6 +51,7 @@ Message : {message}"""
         except Exception:
             if modele == MODELES[-1]:
                 raise
+
 
 mdp = os.getenv("APP_PASSWORD")
 if mdp and st.text_input("Mot de passe", type="password") != mdp:
